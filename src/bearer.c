@@ -180,10 +180,11 @@ static DBusMessage *bearer_disconnect(DBusConnection *conn, DBusMessage *msg,
 
 	device_cancel_browse(device, bearer->type);
 
+	/* Disconnecting a connecting service must not start the next one */
+	device_remove_pending_services(device, bearer->type);
+
 	btd_device_foreach_service(device, bearer_disconnect_service,
 							&bearer->type);
-
-	device_remove_pending_services(device, bearer->type);
 
 	if (bearer->disconn_timer)
 		return NULL;

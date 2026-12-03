@@ -2080,10 +2080,11 @@ void device_request_disconnect(struct btd_device *device, DBusMessage *msg)
 	if (device->disconn_timer)
 		return;
 
-	g_slist_foreach(device->services, dev_disconn_service, NULL);
-
+	/* Disconnecting a connecting service must not start the next one */
 	g_slist_free(device->pending);
 	device->pending = NULL;
+
+	g_slist_foreach(device->services, dev_disconn_service, NULL);
 
 	device_disconnect_watches_callback(device);
 
@@ -8268,9 +8269,17 @@ static void service_state_changed(struct btd_service *service,
 	struct btd_device *device = btd_service_get_device(service);
 	int err = btd_service_get_error(service);
 
-	if (new_state == BTD_SERVICE_STATE_CONNECTING ||
-				new_state == BTD_SERVICE_STATE_DISCONNECTING)
+	if (new_state == BTD_SERVICE_STATE_CONNECTING)
 		return;
+
+	if (new_state == BTD_SERVICE_STATE_DISCONNECTING) {
+		/* Disconnecting a pending service aborts its connection */
+		if (old_state == BTD_SERVICE_STATE_CONNECTING &&
+				g_slist_find(device->pending, service))
+			device_profile_connected(device, profile,
+							-ECANCELED);
+		return;
+	}
 
 	if (old_state == BTD_SERVICE_STATE_CONNECTING)
 		device_profile_connected(device, profile, err);

@@ -174,6 +174,8 @@ static const char *btd_error_bredr_str(int err)
 		return ERR_BREDR_CONN_ABORT_BY_REMOTE;
 	case ECONNABORTED:
 		return ERR_BREDR_CONN_ABORT_BY_LOCAL;
+	case ECANCELED:
+		return ERR_BREDR_CONN_CANCELED;
 	case EPROTO:
 		return ERR_BREDR_CONN_LMP_PROTO_ERROR;
 	case EBADE:
