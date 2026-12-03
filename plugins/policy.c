@@ -139,11 +139,15 @@ static bool policy_connect_ct(gpointer user_data)
 	struct btd_service *service;
 
 	data->ct_timer = 0;
-	data->ct_retries++;
 
 	service = btd_device_get_service(data->dev, AVRCP_REMOTE_UUID);
 	if (service != NULL)
 		policy_connect(data, service);
+
+	/* Without an attempt, there is nothing left to retry */
+	if (service == NULL || btd_service_get_state(service) !=
+						BTD_SERVICE_STATE_CONNECTING)
+		data->ct_retries = 0;
 
 	return FALSE;
 }
@@ -297,6 +301,7 @@ static void sink_cb(struct btd_service *service, btd_service_state_t old_state,
 			}
 		}
 
+		data->ct_retries = 0;
 		if (data->ct_timer > 0) {
 			timeout_remove(data->ct_timer);
 			data->ct_timer = 0;
@@ -312,6 +317,7 @@ static void sink_cb(struct btd_service *service, btd_service_state_t old_state,
 			data->sink_timer = 0;
 		}
 		data->sink_retries = 0;
+		data->ct_retries = 0;
 
 		/* Try connecting HSP/HFP if it is not connected */
 		hs = btd_device_get_service(dev, HFP_HS_UUID);
@@ -401,11 +407,15 @@ static bool policy_connect_tg(gpointer user_data)
 	struct btd_service *service;
 
 	data->tg_timer = 0;
-	data->tg_retries++;
 
 	service = btd_device_get_service(data->dev, AVRCP_TARGET_UUID);
 	if (service != NULL)
 		policy_connect(data, service);
+
+	/* Without an attempt, there is nothing left to retry */
+	if (service == NULL || btd_service_get_state(service) !=
+						BTD_SERVICE_STATE_CONNECTING)
+		data->tg_retries = 0;
 
 	return FALSE;
 }
@@ -481,6 +491,7 @@ static void source_cb(struct btd_service *service,
 			}
 		}
 
+		data->tg_retries = 0;
 		if (data->tg_timer > 0) {
 			timeout_remove(data->tg_timer);
 			data->tg_timer = 0;
@@ -496,6 +507,7 @@ static void source_cb(struct btd_service *service,
 			data->source_timer = 0;
 		}
 		data->source_retries = 0;
+		data->tg_retries = 0;
 
 		/* Check if service initiate the connection then proceed
 		 * immediately otherwise set timer
@@ -528,22 +540,27 @@ static void controller_cb(struct btd_service *service,
 			timeout_remove(data->ct_timer);
 			data->ct_timer = 0;
 		}
+		data->ct_retries = 0;
 		break;
 	case BTD_SERVICE_STATE_DISCONNECTED:
 		if (old_state == BTD_SERVICE_STATE_CONNECTING) {
 			int err = btd_service_get_error(service);
 
 			if (err == -EAGAIN) {
-				if (data->ct_retries < CT_RETRIES)
+				if (data->ct_retries < CT_RETRIES) {
+					data->ct_retries++;
 					policy_set_ct_timer(data,
 							CT_RETRY_TIMEOUT);
-				else
+				} else {
 					data->ct_retries = 0;
+				}
 				break;
 			} else if (data->ct_timer > 0) {
 				timeout_remove(data->ct_timer);
 				data->ct_timer = 0;
 			}
+
+			data->ct_retries = 0;
 		}
 		break;
 	case BTD_SERVICE_STATE_CONNECTING:
@@ -577,22 +594,27 @@ static void target_cb(struct btd_service *service,
 			timeout_remove(data->tg_timer);
 			data->tg_timer = 0;
 		}
+		data->tg_retries = 0;
 		break;
 	case BTD_SERVICE_STATE_DISCONNECTED:
 		if (old_state == BTD_SERVICE_STATE_CONNECTING) {
 			int err = btd_service_get_error(service);
 
 			if (err == -EAGAIN) {
-				if (data->tg_retries < TG_RETRIES)
+				if (data->tg_retries < TG_RETRIES) {
+					data->tg_retries++;
 					policy_set_tg_timer(data,
 							TG_RETRY_TIMEOUT);
-				else
+				} else {
 					data->tg_retries = 0;
+				}
 				break;
 			} else if (data->tg_timer > 0) {
 				timeout_remove(data->tg_timer);
 				data->tg_timer = 0;
 			}
+
+			data->tg_retries = 0;
 		}
 		break;
 	case BTD_SERVICE_STATE_CONNECTING:
