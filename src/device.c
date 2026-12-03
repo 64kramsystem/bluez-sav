@@ -3518,6 +3518,41 @@ static DBusMessage *cancel_pairing(DBusConnection *conn, DBusMessage *msg,
 
 static sdp_list_t *read_device_records(struct btd_device *device);
 
+static bool record_has_avrcp_target_alias(const sdp_record_t *rec)
+{
+	sdp_data_t *classes, *entry;
+	int service_class;
+
+	classes = sdp_data_get(rec, SDP_ATTR_SVCLASS_ID_LIST);
+	if (!classes || !SDP_IS_SEQ(classes->dtd))
+		return false;
+
+	entry = classes->val.dataseq;
+	if (!entry || !SDP_IS_UUID(entry->dtd))
+		return false;
+
+	if (sdp_uuid_to_proto(&entry->val.uuid) != AV_REMOTE_SVCLASS_ID)
+		return false;
+
+	/* Some Targets advertise the generic AVRCP class before their role. */
+	entry = entry->next;
+	if (!entry || !SDP_IS_UUID(entry->dtd) || entry->next)
+		return false;
+
+	service_class = sdp_uuid_to_proto(&entry->val.uuid);
+	return service_class == AV_REMOTE_TARGET_SVCLASS_ID;
+}
+
+static const sdp_record_t *find_avrcp_target_alias(sdp_list_t *records)
+{
+	for (; records; records = records->next) {
+		if (record_has_avrcp_target_alias(records->data))
+			return records->data;
+	}
+
+	return NULL;
+}
+
 static DBusMessage *get_service_records(DBusConnection *conn, DBusMessage *msg,
 					void *data)
 {
@@ -5869,28 +5904,30 @@ static int rec_cmp(const void *a, const void *b)
 	return r1->handle - r2->handle;
 }
 
+static void add_bredr_profile_uuid(struct browse_req *req, const char *uuid)
+{
+	if (g_slist_find_custom(req->device->uuids, uuid, bt_uuid_strcmp) ||
+			g_slist_find_custom(req->profiles_added, uuid,
+								bt_uuid_strcmp))
+		return;
+
+	req->profiles_added = g_slist_append(req->profiles_added,
+							g_strdup(uuid));
+}
+
 static int update_record(struct browse_req *req, const char *uuid,
 							sdp_record_t *rec)
 {
-	GSList *l;
-
 	/* Check for duplicates */
 	if (sdp_list_find(req->records, rec, rec_cmp))
 		return -EALREADY;
 
 	/* Copy record */
 	req->records = sdp_list_append(req->records, sdp_copy_record(rec));
+	add_bredr_profile_uuid(req, uuid);
 
-	/* Check if UUID is duplicated */
-	l = g_slist_find_custom(req->device->uuids, uuid, bt_uuid_strcmp);
-	if (l == NULL) {
-		l = g_slist_find_custom(req->profiles_added, uuid,
-							bt_uuid_strcmp);
-		if (l != NULL)
-			return 0;
-		req->profiles_added = g_slist_append(req->profiles_added,
-							g_strdup(uuid));
-	}
+	if (record_has_avrcp_target_alias(rec))
+		add_bredr_profile_uuid(req, AVRCP_TARGET_UUID);
 
 	return 0;
 }
@@ -8038,6 +8075,8 @@ void btd_device_set_record(struct btd_device *device, const char *uuid,
 const sdp_record_t *btd_device_get_record(struct btd_device *device,
 							const char *uuid)
 {
+	const sdp_record_t *rec;
+
 	/* Load records from storage if there is nothing in cache */
 	if (!device->tmp_records) {
 		device->tmp_records = read_device_records(device);
@@ -8045,7 +8084,11 @@ const sdp_record_t *btd_device_get_record(struct btd_device *device,
 			return NULL;
 	}
 
-	return find_record_in_list(device->tmp_records, uuid);
+	rec = find_record_in_list(device->tmp_records, uuid);
+	if (rec || strcasecmp(uuid, AVRCP_TARGET_UUID))
+		return rec;
+
+	return find_avrcp_target_alias(device->tmp_records);
 }
 
 struct btd_device *btd_device_ref(struct btd_device *device)
