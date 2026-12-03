@@ -35,6 +35,7 @@
 #include "src/shared/util.h"
 
 #define CONTROL_CONNECT_TIMEOUT 2
+#define CONTROL_INITIATOR_DELAY 500 /* ms */
 #define SOURCE_RETRY_TIMEOUT 2
 #define SINK_RETRY_TIMEOUT SOURCE_RETRY_TIMEOUT
 #define HS_RETRY_TIMEOUT SOURCE_RETRY_TIMEOUT
@@ -159,6 +160,20 @@ static void policy_set_ct_timer(struct policy_data *data, int timeout)
 
 	data->ct_timer = timeout_add_seconds(timeout, policy_connect_ct,
 						data, NULL);
+}
+
+/*
+ * Some sinks connect AVRCP right after A2DP, also when we initiated A2DP,
+ * and connecting at the same time collides. Give them a moment, staying
+ * below the CONTROL_CONNECT_TIMEOUT that a BlueZ sink waits for us.
+ */
+static void policy_set_initiator_ct_timer(struct policy_data *data)
+{
+	if (data->ct_timer > 0)
+		timeout_remove(data->ct_timer);
+
+	data->ct_timer = timeout_add(CONTROL_INITIATOR_DELAY, policy_connect_ct,
+								data, NULL);
 }
 
 static struct policy_data *find_data(struct btd_device *dev)
@@ -305,7 +320,9 @@ static void sink_cb(struct btd_service *service, btd_service_state_t old_state,
 		if (data->ct_timer > 0) {
 			timeout_remove(data->ct_timer);
 			data->ct_timer = 0;
-		} else if (btd_service_get_state(controller) !=
+		}
+
+		if (btd_service_get_state(controller) !=
 						BTD_SERVICE_STATE_DISCONNECTED)
 			policy_disconnect(data, controller);
 		break;
@@ -327,17 +344,21 @@ static void sink_cb(struct btd_service *service, btd_service_state_t old_state,
 						BTD_SERVICE_STATE_CONNECTED)
 			policy_set_hs_timer(data);
 
-		/* Check if service initiate the connection then proceed
-		 * immediately otherwise set timer
-		 */
-		if (btd_service_is_initiator(service))
-			policy_connect(data, controller);
-		else if (btd_service_get_state(controller) !=
+		if (btd_service_get_state(controller) ==
 						BTD_SERVICE_STATE_CONNECTED)
+			break;
+
+		if (btd_service_is_initiator(service))
+			policy_set_initiator_ct_timer(data);
+		else
 			policy_set_ct_timer(data, CONTROL_CONNECT_TIMEOUT);
 
 		break;
 	case BTD_SERVICE_STATE_DISCONNECTING:
+		if (data->ct_timer > 0) {
+			timeout_remove(data->ct_timer);
+			data->ct_timer = 0;
+		}
 		break;
 	}
 }
@@ -523,6 +544,17 @@ static void source_cb(struct btd_service *service,
 	}
 }
 
+/* A2DP teardown cancels our AVRCP attempts, don't start new ones */
+static bool sink_disconnecting(struct btd_device *dev)
+{
+	struct btd_service *sink;
+
+	sink = btd_device_get_service(dev, A2DP_SINK_UUID);
+
+	return sink && btd_service_get_state(sink) ==
+					BTD_SERVICE_STATE_DISCONNECTING;
+}
+
 static void controller_cb(struct btd_service *service,
 						btd_service_state_t old_state,
 						btd_service_state_t new_state)
@@ -547,7 +579,8 @@ static void controller_cb(struct btd_service *service,
 			int err = btd_service_get_error(service);
 
 			if (err == -EAGAIN) {
-				if (data->ct_retries < CT_RETRIES) {
+				if (data->ct_retries < CT_RETRIES &&
+						!sink_disconnecting(dev)) {
 					data->ct_retries++;
 					policy_set_ct_timer(data,
 							CT_RETRY_TIMEOUT);
