@@ -4457,12 +4457,21 @@ static void session_complete(struct avrcp *session, const char *uuid,
 	if (service == NULL)
 		return;
 
-	/* A disconnection cancelling the connection completes as such */
-	if (session->control_id == 0 && btd_service_get_state(service) !=
-					BTD_SERVICE_STATE_DISCONNECTING)
-		btd_service_connecting_complete(service, err);
-	else
+	/* The role may still be connecting while its init is deferred, and
+	 * a disconnection cancelling the connection completes as such.
+	 */
+	switch (btd_service_get_state(service)) {
+	case BTD_SERVICE_STATE_CONNECTING:
+		btd_service_connecting_complete(service, err ? err : -EIO);
+		break;
+	case BTD_SERVICE_STATE_CONNECTED:
+	case BTD_SERVICE_STATE_DISCONNECTING:
 		btd_service_disconnecting_complete(service, 0);
+		break;
+	case BTD_SERVICE_STATE_UNAVAILABLE:
+	case BTD_SERVICE_STATE_DISCONNECTED:
+		break;
+	}
 }
 
 static void session_destroy(struct avrcp *session, int err)
